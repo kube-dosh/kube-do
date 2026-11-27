@@ -75,6 +75,9 @@ func Run(opts Options) []Result {
 		results = append(results, *inputs)
 	}
 	results = append(results, checkArtifacts(opts.CacheDir, opts.Manifest, opts.Config.Platform.ManifestOS(), opts.Config.Platform.Arch))
+	if result := checkRegistryImage(opts.CacheDir, opts.Manifest, opts.Config.Platform.ManifestOS(), opts.Config.Platform.Arch); result != nil {
+		results = append(results, *result)
+	}
 	if opts.CheckRegistry {
 		results = append(results, checkRegistry(opts.Config, timeout))
 	}
@@ -87,9 +90,27 @@ func checkPlatform(cfg *cluster.Config, m *manifest.Manifest) Result {
 		return Result{Name: "platform", Status: StatusFail, Detail: fmt.Sprintf("build %q does not provide %s/%s", m.Metadata.Name, os, arch)}
 	}
 	if runtime.GOOS != os || runtime.GOARCH != arch {
-		return Result{Name: "platform", Status: StatusFail, Detail: fmt.Sprintf("target is %s/%s but Installer Host is %s/%s; Registry and legacy HA fallback artifacts require matching architectures", os, arch, runtime.GOOS, runtime.GOARCH)}
+		return Result{Name: "platform", Status: StatusFail, Detail: fmt.Sprintf("target is %s/%s but Installer Host is %s/%s; the crproxy container image and legacy HA fallback artifacts require matching architectures", os, arch, runtime.GOOS, runtime.GOARCH)}
 	}
 	return Result{Name: "platform", Status: StatusOK, Detail: fmt.Sprintf("%s/%s (%s)", os, arch, cfg.Platform.OSFamily)}
+}
+
+func checkRegistryImage(cacheDir string, m *manifest.Manifest, platformOS, arch string) *Result {
+	if m.Spec.Registry.Image == "" {
+		return nil
+	}
+	path := layout.RegistryImagePath(cacheDir, m.Metadata.Name, platformOS, arch)
+	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return &Result{Name: "registry-image", Status: StatusWarn, Detail: fmt.Sprintf("%s missing (run 'kube-do download --binaries-only')", m.Spec.Registry.Image)}
+	}
+	source, err := os.ReadFile(layout.RegistryImageSourcePath(cacheDir, m.Metadata.Name, platformOS, arch))
+	if err != nil {
+		return &Result{Name: "registry-image", Status: StatusFail, Detail: fmt.Sprintf("source marker missing for %s", path)}
+	}
+	if strings.TrimSpace(string(source)) != m.Spec.Registry.Image {
+		return &Result{Name: "registry-image", Status: StatusFail, Detail: fmt.Sprintf("cached image source %q does not match manifest %q", strings.TrimSpace(string(source)), m.Spec.Registry.Image)}
+	}
+	return &Result{Name: "registry-image", Status: StatusOK, Detail: m.Spec.Registry.Image}
 }
 
 func checkPlatforms(m *manifest.Manifest) Result {

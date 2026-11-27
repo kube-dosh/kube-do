@@ -15,7 +15,7 @@
 
 ## 前置条件
 
-- 宿主机运行 64 位 Linux，具有 libvirt、`virt-install`、`cloud-localds`、`qemu-img`、`ssh-keygen`、`go`、`jq`、`curl` 和 `tar`。
+- 宿主机运行 64 位 Linux，具有 libvirt、`virt-install`、`cloud-localds`、`qemu-img`、`ssh-keygen`、`go`、`jq`、`curl` 和 `tar`。安装机 VM 会安装 `podman`，用于运行 crproxy Registry。
 - amd64/KVM 场景需要 `/dev/kvm`。
 - arm64 场景需要安装 `qemu-system-aarch64` 与 `edk2-aarch64`。
 - 磁盘放在 `/var/lib/libvirt/images/kube-do-e2e`，不使用 `/tmp`。

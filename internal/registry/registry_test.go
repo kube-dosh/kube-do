@@ -1,8 +1,6 @@
 package registry
 
 import (
-	"archive/tar"
-	"compress/gzip"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -105,27 +103,73 @@ func TestSelfSignedCertificateRegenerationTightensKeyPermissions(t *testing.T) {
 	}
 }
 
-func TestRenderUnitQuotesExecutablePaths(t *testing.T) {
-	unit := string(RenderUnit("/tmp/kube do/bin/registry", "/etc/kube do/config.yml"))
-	if !strings.Contains(unit, `ExecStart="/tmp/kube do/bin/registry" serve "/etc/kube do/config.yml"`) {
-		t.Fatalf("unit does not quote paths with spaces:\n%s", unit)
+func TestRenderConfig(t *testing.T) {
+	config, err := RenderConfig("10.0.0.10:5000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(config)
+	for _, want := range []string{
+		`listen: ":5000"`,
+		`public_host: "10.0.0.10:5000"`,
+		`cert_file: "/etc/crproxy/tls/server.crt"`,
+		`password_env: CRPROXY_ADMIN_PASSWORD`,
+		`root: /var/lib/crproxy`,
+		`allow_anonymous: true`,
+		`- push`,
+		`endpoint: https://ghcr.io`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("config missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "version: 0.1") {
+		t.Fatalf("config still contains Distribution settings:\n%s", text)
+	}
+}
+
+func TestRenderUnitQuotesPathsAndRunsPodmanOffline(t *testing.T) {
+	unit := string(RenderUnit(
+		"/tmp/kube do/podman",
+		"localhost/kube-do/crproxy:test-build",
+		"/etc/kube do/crproxy.yaml",
+		"/etc/kube do/crproxy.env",
+		"/etc/kube do/tls/server.crt",
+		"/etc/kube do/tls/server.key",
+		"/var/lib/kube do/registry",
+	))
+	for _, want := range []string{
+		`ExecStart="/tmp/kube do/podman" run`,
+		`--pull=never`,
+		`--name kube-do-registry`,
+		`localhost/kube-do/crproxy:test-build`,
+		`"/etc/kube do/crproxy.yaml:/etc/crproxy/crproxy.yaml:ro,Z"`,
+		`"/var/lib/kube do/registry:/var/lib/crproxy:Z"`,
+		`ExecStop=-"/tmp/kube do/podman" stop --time 30 kube-do-registry`,
+	} {
+		if !strings.Contains(unit, want) {
+			t.Fatalf("unit missing %q:\n%s", want, unit)
+		}
 	}
 }
 
 func TestEnsureDryRun(t *testing.T) {
-	archivePath := filepath.Join(t.TempDir(), "registry.tar.gz")
-	writeRegistryArchive(t, archivePath)
+	sourceImage := filepath.Join(t.TempDir(), "registry-image.tar")
+	if err := os.WriteFile(sourceImage, []byte("image"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	out := t.TempDir()
 	addr := freeAddr(t)
 
 	res, err := Ensure(context.Background(), Options{
-		Address:       addr,
-		DataDir:       "/var/lib/kube-do/registry",
-		TLSMode:       TLSModeSelfSigned,
-		SourceArchive: archivePath,
-		DryRun:        true,
-		OutputDir:     out,
-		ProbeTimeout:  200 * time.Millisecond,
+		Address:      addr,
+		DataDir:      "/var/lib/kube-do/registry",
+		TLSMode:      TLSModeSelfSigned,
+		SourceImage:  sourceImage,
+		LocalImage:   "localhost/kube-do/crproxy:test-build",
+		DryRun:       true,
+		OutputDir:    out,
+		ProbeTimeout: 200 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -133,42 +177,71 @@ func TestEnsureDryRun(t *testing.T) {
 	if res.Reused {
 		t.Fatal("expected deployment, got reuse")
 	}
-	for _, rel := range []string{"bin/registry", "config.yml", "kube-do-registry.service", "tls/ca.crt", "tls/server.crt", "tls/server.key"} {
+	for _, rel := range []string{"crproxy.yaml", "crproxy.env", "kube-do-registry.service", "tls/ca.crt", "tls/server.crt", "tls/server.key"} {
 		if _, err := os.Stat(filepath.Join(out, rel)); err != nil {
 			t.Errorf("%s missing: %v", rel, err)
 		}
 	}
-	config, err := os.ReadFile(filepath.Join(out, "config.yml"))
+	config, err := os.ReadFile(filepath.Join(out, "crproxy.yaml"))
 	if err != nil {
 		t.Fatal(err)
-	}
-	if !strings.Contains(string(config), "/var/lib/kube-do/registry") {
-		t.Fatalf("config missing data dir:\n%s", config)
 	}
 	_, port, _ := net.SplitHostPort(addr)
 	if !strings.Contains(string(config), ":"+port) {
 		t.Fatalf("config missing port %s:\n%s", port, config)
 	}
-	unit, err := os.ReadFile(filepath.Join(out, "kube-do-registry.service"))
+	env, err := os.ReadFile(filepath.Join(out, "crproxy.env"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(unit), "serve") {
-		t.Fatalf("unit missing serve command:\n%s", unit)
+	if !strings.Contains(string(env), "CRPROXY_ADMIN_PASSWORD=") || len(strings.TrimSpace(string(env))) < len("CRPROXY_ADMIN_PASSWORD=")+12 {
+		t.Fatalf("invalid admin environment file: %q", env)
 	}
-	if !strings.Contains(string(unit), "OTEL_TRACES_EXPORTER=none") {
-		t.Fatalf("unit does not disable OTLP tracing:\n%s", unit)
-	}
-	info, err := os.Stat(filepath.Join(out, "tls", "server.key"))
+	info, err := os.Stat(filepath.Join(out, "crproxy.env"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("server.key mode = %o", info.Mode().Perm())
+		t.Fatalf("env file mode = %o", info.Mode().Perm())
 	}
 }
 
-func TestEnsureReusesExistingRegistry(t *testing.T) {
+func TestEnsureDryRunPreservesAdminPassword(t *testing.T) {
+	sourceImage := filepath.Join(t.TempDir(), "registry-image.tar")
+	if err := os.WriteFile(sourceImage, []byte("image"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	opts := Options{
+		Address:      freeAddr(t),
+		DataDir:      "/var/lib/kube-do/registry",
+		TLSMode:      TLSModeSelfSigned,
+		SourceImage:  sourceImage,
+		LocalImage:   "localhost/kube-do/crproxy:test-build",
+		DryRun:       true,
+		OutputDir:    out,
+		ProbeTimeout: 200 * time.Millisecond,
+	}
+	if _, err := Ensure(context.Background(), opts); err != nil {
+		t.Fatal(err)
+	}
+	first, err := os.ReadFile(filepath.Join(out, "crproxy.env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Ensure(context.Background(), opts); err != nil {
+		t.Fatal(err)
+	}
+	second, err := os.ReadFile(filepath.Join(out, "crproxy.env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(first) != string(second) {
+		t.Fatal("administrator password was regenerated")
+	}
+}
+
+func TestEnsureReusesReachableRegistry(t *testing.T) {
 	caPEM, certPEM, keyPEM, err := GenerateSelfSigned("127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
@@ -216,8 +289,10 @@ func TestEnsureReusesExistingRegistry(t *testing.T) {
 }
 
 func TestEnsureDryRunIgnoresOccupiedPort(t *testing.T) {
-	archivePath := filepath.Join(t.TempDir(), "registry.tar.gz")
-	writeRegistryArchive(t, archivePath)
+	sourceImage := filepath.Join(t.TempDir(), "registry-image.tar")
+	if err := os.WriteFile(sourceImage, []byte("image"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	out := t.TempDir()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -226,13 +301,14 @@ func TestEnsureDryRunIgnoresOccupiedPort(t *testing.T) {
 	defer ln.Close()
 
 	res, err := Ensure(context.Background(), Options{
-		Address:       ln.Addr().String(),
-		DataDir:       "/var/lib/kube-do/registry",
-		TLSMode:       TLSModeSelfSigned,
-		SourceArchive: archivePath,
-		DryRun:        true,
-		OutputDir:     out,
-		ProbeTimeout:  200 * time.Millisecond,
+		Address:      ln.Addr().String(),
+		DataDir:      "/var/lib/kube-do/registry",
+		TLSMode:      TLSModeSelfSigned,
+		SourceImage:  sourceImage,
+		LocalImage:   "localhost/kube-do/crproxy:test-build",
+		DryRun:       true,
+		OutputDir:    out,
+		ProbeTimeout: 200 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatalf("dry-run should not care about a live port: %v", err)
@@ -240,24 +316,27 @@ func TestEnsureDryRunIgnoresOccupiedPort(t *testing.T) {
 	if res.Reused {
 		t.Fatal("dry-run must not report reuse")
 	}
-	if _, err := os.Stat(filepath.Join(out, "config.yml")); err != nil {
+	if _, err := os.Stat(filepath.Join(out, "crproxy.yaml")); err != nil {
 		t.Fatalf("dry-run bundle missing: %v", err)
 	}
 }
 
 func TestEnsureDryRunUsesAbsolutePaths(t *testing.T) {
-	archivePath := filepath.Join(t.TempDir(), "registry.tar.gz")
-	writeRegistryArchive(t, archivePath)
+	sourceImage := filepath.Join(t.TempDir(), "registry-image.tar")
+	if err := os.WriteFile(sourceImage, []byte("image"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	t.Chdir(t.TempDir())
 
 	res, err := Ensure(context.Background(), Options{
-		Address:       freeAddr(t),
-		DataDir:       "/var/lib/kube-do/registry",
-		TLSMode:       TLSModeSelfSigned,
-		SourceArchive: archivePath,
-		DryRun:        true,
-		OutputDir:     "registry-bundle",
-		ProbeTimeout:  200 * time.Millisecond,
+		Address:      freeAddr(t),
+		DataDir:      "/var/lib/kube-do/registry",
+		TLSMode:      TLSModeSelfSigned,
+		SourceImage:  sourceImage,
+		LocalImage:   "localhost/kube-do/crproxy:test-build",
+		DryRun:       true,
+		OutputDir:    "registry-bundle",
+		ProbeTimeout: 200 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -267,21 +346,18 @@ func TestEnsureDryRunUsesAbsolutePaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantExec := "ExecStart=" + systemdQuote(filepath.Join(out, "bin", "registry")) + " serve " + systemdQuote(filepath.Join(out, "config.yml"))
 	unit, err := os.ReadFile(filepath.Join(out, "kube-do-registry.service"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(unit), wantExec) {
-		t.Fatalf("unit does not use absolute paths:\n%s\nwant: %s", unit, wantExec)
-	}
-	config, err := os.ReadFile(filepath.Join(out, "config.yml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{filepath.Join(out, "tls", "server.crt"), filepath.Join(out, "tls", "server.key")} {
-		if !strings.Contains(string(config), path) {
-			t.Fatalf("config does not use absolute certificate path %q:\n%s", path, config)
+	for _, path := range []string{
+		filepath.Join(out, "crproxy.env"),
+		filepath.Join(out, "crproxy.yaml"),
+		filepath.Join(out, "tls", "server.crt"),
+		filepath.Join(out, "tls", "server.key"),
+	} {
+		if !strings.Contains(string(unit), path) {
+			t.Fatalf("unit does not use absolute path %q:\n%s", path, unit)
 		}
 	}
 	for _, file := range res.Files {
@@ -302,24 +378,4 @@ func freeAddr(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return addr
-}
-
-func writeRegistryArchive(t *testing.T, path string) {
-	t.Helper()
-	f, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	gz := gzip.NewWriter(f)
-	defer gz.Close()
-	tw := tar.NewWriter(gz)
-	defer tw.Close()
-	body := []byte("fake-registry-binary")
-	if err := tw.WriteHeader(&tar.Header{Name: "registry", Mode: 0o755, Size: int64(len(body)), Typeflag: tar.TypeReg}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tw.Write(body); err != nil {
-		t.Fatal(err)
-	}
 }

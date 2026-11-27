@@ -140,6 +140,18 @@ func filterBinaries(binaries []Binary, os, arch string) []Binary {
 type Registry struct {
 	// Namespace is the image namespace kube-do uses inside the private Registry.
 	Namespace string `yaml:"namespace"`
+	// Image is the crproxy OCI image deployed on the Installer Host. It must be
+	// pinned by sha256 digest so `kube-do download` can cache the exact image
+	// that `kube-do registry` later loads with Podman.
+	Image string `yaml:"image,omitempty"`
+	// Version is the human-readable crproxy build version.
+	Version string `yaml:"version,omitempty"`
+}
+
+// LocalImageRef is the local, build-specific tag Podman loads the crproxy
+// image under. The archive is never pushed to the private Registry.
+func (r Registry) LocalImageRef(build string) string {
+	return "localhost/kube-do/crproxy:" + build
 }
 
 // Installer holds Artifacts needed only on the Installer Host.

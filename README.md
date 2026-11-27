@@ -107,7 +107,7 @@ The installer host prepares the following resources:
 - Platform-specific kubeadm, kubelet, kubectl, containerd, runc, CNI plugins, crictl, Helm, and Cilium CLI binaries.
 - Kubernetes, Cilium, CoreDNS, and supporting container images.
 - Digest-pinned HAProxy and keepalived runtime images, or legacy local-build fallback images.
-- A private registry protected by a self-signed or operator-provided TLS certificate.
+- A private registry backed by the digest-pinned crproxy container image from GHCR, protected by a self-signed or operator-provided TLS certificate.
 - Rendered Ansible inventory and group variables for the target cluster.
 
 Every downloaded binary is checked against the SHA-256 value recorded in the Resource Manifest. Image digests are verified when the Build pins them.
@@ -134,7 +134,7 @@ The control plane is exposed at `https://<VIP>:<apiPort>`. HAProxy forwards traf
 | `rhel` | RHEL-family 9, Rocky Linux 9, Fedora 44 | Fedora 44 requires the installer host and all targets to run Fedora 44. |
 | `debian` | Debian 12/13, Ubuntu 22.04/24.04 | Debian-family handling covers SELinux, firewall, swap, and package-manager differences. |
 
-Supported CPU architectures are `amd64` (`x86_64`) and `arm64` (`aarch64`). One Build can contain artifacts for both architectures. The installer host must currently use the same architecture as the target cluster because the registry installer binary and legacy local HA build fallback are native programs.
+Supported CPU architectures are `amd64` (`x86_64`) and `arm64` (`aarch64`). One Build can contain artifacts for both architectures. The installer host must currently use the same architecture as the target cluster because the crproxy image is cached for the installer architecture and the legacy local HA build fallback is a native program.
 
 ### Validation status
 
@@ -155,6 +155,7 @@ See [Validation status](#validation-status) for the complete tested scope.
 
 - Linux on the same CPU architecture as the target cluster.
 - Root or passwordless sudo for registry deployment, cache preparation, artifact serving, and Ansible execution.
+- `podman` on `PATH` for loading and running the pinned crproxy image that backs the private registry.
 - Outbound network access to upstream artifact and image sources when preparing a Build.
 - `ansible-playbook` available on `PATH` when running installation or lifecycle playbooks.
 - SSH access to every control-plane and worker node. Key-based authentication is recommended.
@@ -225,7 +226,7 @@ sudo kube-do download \
   --cache-dir /var/cache/kube-do
 ```
 
-This step downloads the target-platform binaries. If the Build uses prebuilt HA images with `source` and `digest`, HAProxy and keepalived are not compiled locally and their unused fallback binaries are skipped.
+This step downloads the target-platform binaries and caches the crproxy container image pinned in `spec.registry.image` as a Podman-loadable archive. Only the installer host needs GHCR access; target nodes never pull directly from GHCR. If the Build uses prebuilt HA images with `source` and `digest`, HAProxy and keepalived are not compiled locally and their unused fallback binaries are skipped.
 
 ### 4. Deploy or reuse the private registry
 
@@ -235,7 +236,7 @@ sudo kube-do registry \
   --cache-dir /var/cache/kube-do
 ```
 
-If the configured registry already responds over HTTPS, kube-do reuses it. Otherwise it installs CNCF Distribution, generates a private CA and server certificate, and starts a systemd service. Use `--dry-run --output-dir registry-bundle` to inspect the generated bundle without modifying the host.
+If the configured registry already responds over HTTPS, kube-do reuses it. Otherwise it loads the cached crproxy image with Podman, generates a private CA and server certificate, renders `/etc/kube-do/registry/crproxy.yaml`, and starts `kube-do-registry.service`. The container uses host networking, a read-only root filesystem, no capabilities, and a persistent data directory from `registry.dataDir`. The crproxy management console and admin API share port `5000`; its administrator password is generated once at `/etc/kube-do/registry/crproxy.env` with mode `0600`. Use `--dry-run --output-dir registry-bundle` to inspect the generated bundle without modifying the host.
 
 ### 5. Mirror container images
 
@@ -356,7 +357,7 @@ cni:
 | `installer.downloadPort` | `8080` | Download Server port. |
 | `ssh.user` | `root` | Ansible SSH user. |
 | `ssh.port` | `22` | Ansible SSH port. |
-| `registry.dataDir` | `/var/lib/kube-do/registry` | Absolute path for registry data. |
+| `registry.dataDir` | `/var/lib/kube-do/registry` | Absolute host path for registry data; mounted at `/var/lib/crproxy` in the crproxy container. |
 | `registry.tls.mode` | `selfSigned` | `selfSigned` or `provided`. |
 | `controlPlane.apiPort` | `16443` | HAProxy API endpoint; must not be `6443`. |
 | `controlPlane.vrrp.routerId` | `51` | VRRP router ID, 1-255. |
@@ -387,7 +388,7 @@ cni:
 
 When reusing a self-signed certificate, kube-do checks the SAN, validity period, certificate chain, and private-key consistency. The certificate is regenerated when the registry address changes or the certificate is invalid.
 
-The registry does not provide authentication or RBAC. Anyone who can reach port `5000` can push or pull images, so deploy it only on a trusted management network.
+crproxy runs as a container with its TLS files and configuration bind-mounted read-only. Registry actions are intentionally anonymous (`pull`, `push`, `delete`, and `catalog`) so existing containerd clients keep working without credentials. The management console and admin API are protected by the generated administrator password and share port `5000`; deploy the registry only on a trusted management network.
 
 ## Operations guide
 
@@ -600,7 +601,7 @@ kube-do is intended for controlled, isolated environments. Before using it, revi
 
 - The Download Server uses plain HTTP without authentication.
 - The daemon API binds to loopback by default and should use a bearer token when exposed to a management network.
-- The private registry uses TLS but no authentication or authorization.
+- The private registry uses TLS. Registry actions remain anonymous for containerd compatibility; the crproxy management console and admin API are protected by a generated administrator password in `/etc/kube-do/registry/crproxy.env`.
 - HAProxy and keepalived use `hostNetwork`; keepalived also uses `hostPID` and additional network capabilities.
 - RHEL-family target nodes have SELinux disabled by design.
 - Swap, zram, firewalld, and ufw are disabled on target nodes.
@@ -608,7 +609,7 @@ kube-do is intended for controlled, isolated environments. Before using it, revi
 
 Recommended controls:
 
-- Use a dedicated management network and restrict access to ports `8080` and `5000`.
+- Use a dedicated management network and restrict access to ports `8080` and `5000`, including the crproxy management console.
 - Never expose the installer host or daemon directly to untrusted networks.
 - Keep `cluster.yaml`, SSH private keys, registry credentials, and etcd snapshots on protected storage.
 - Restrict access to the daemon with a bearer token, TLS termination, and network policy.
@@ -650,6 +651,11 @@ This is expected before the first download. Run `kube-do download --binaries-onl
 - Verify `registry.tls.mode` and the configured CA.
 - Check that target nodes can reach TCP `5000`.
 - If reusing an existing registry, confirm the certificate SAN includes the configured registry hostname or IP.
+- Inspect the service with `systemctl status kube-do-registry` and `journalctl -u kube-do-registry`.
+
+### Registry image is missing
+
+`kube-do check` reports a `registry-image` warning when the cached crproxy archive is absent. Run `kube-do download --binaries-only` with the same `--cache-dir`, and make sure `spec.registry.image` in the Build is pinned to an immutable `sha256` digest.
 
 ### Installation cannot fetch binaries
 
@@ -740,11 +746,12 @@ Key architecture decisions:
 - [ADR-0001: Resource layer versus cluster layer](docs/adr/0001-kube-do-resource-layer-ansible-cluster-layer.md)
 - [ADR-0002: SELinux disabled on target nodes](docs/adr/0002-selinux-disabled-on-target-nodes.md)
 - [ADR-0003: First Build baseline](docs/adr/0003-first-build-baseline-k8s-1.36-cilium-1.20.md)
-- [ADR-0004: CNCF Distribution instead of Harbor](docs/adr/0004-registry-is-distribution-not-harbor.md)
+- [ADR-0004: CNCF Distribution instead of Harbor (superseded by ADR-0009)](docs/adr/0004-registry-is-distribution-not-harbor.md)
 - [ADR-0005: Installer host ABI compatibility](docs/adr/0005-installer-host-build-abi.md)
 - [ADR-0006: Multi-platform manifests](docs/adr/0006-multi-platform-manifest-and-debian-arm64.md)
 - [ADR-0007: Containerized HAProxy and keepalived](docs/adr/0007-keepalived-runs-as-containerd-container.md)
 - [ADR-0008: Prebuilt HA runtime images](docs/adr/0008-prebuilt-ha-runtime-images.md)
+- [ADR-0009: crproxy as the default registry](docs/adr/0009-crproxy-as-default-registry.md)
 
 ## Contributing
 

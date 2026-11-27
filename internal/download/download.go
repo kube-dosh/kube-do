@@ -28,9 +28,11 @@ import (
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
+	"github.com/google/go-containerregistry/pkg/v1/tarball"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 
 	"github.com/kube-dosh/kube-do/internal/archive"
+	"github.com/kube-dosh/kube-do/internal/atomicfile"
 	"github.com/kube-dosh/kube-do/internal/imagebuild"
 	"github.com/kube-dosh/kube-do/internal/layout"
 	"github.com/kube-dosh/kube-do/internal/manifest"
@@ -41,8 +43,8 @@ type Options struct {
 	RegistryAddress string
 	Manifest        *manifest.Manifest
 	// OS and Arch select the target platform. They currently must match the
-	// Installer Host because the Registry binary and the legacy HA build
-	// fallback are native programs.
+	// Installer Host because the crproxy image is cached for the host
+	// architecture and the legacy HA build fallback is a native program.
 	OS           string
 	Arch         string
 	BinariesOnly bool
@@ -59,11 +61,12 @@ type Options struct {
 }
 
 type Summary struct {
-	Downloaded int
-	Skipped    int
-	Mirrored   int
-	Built      int
-	Platform   string
+	Downloaded     int
+	Skipped        int
+	RegistryImages int
+	Mirrored       int
+	Built          int
+	Platform       string
 }
 
 var binaryClient = &http.Client{Timeout: 30 * time.Minute}
@@ -112,10 +115,29 @@ func Run(ctx context.Context, opts Options) (Summary, error) {
 		}
 	}
 
-	if !opts.BinariesOnly {
-		remoteOpts, err := remoteOptions(ctx, opts)
+	var remoteOpts []remote.Option
+	if !opts.ImagesOnly && opts.Manifest.Spec.Registry.Image != "" {
+		var err error
+		remoteOpts, err = remoteOptions(ctx, opts)
 		if err != nil {
 			return sum, err
+		}
+		pulled, err := pullRegistryImage(ctx, opts, remoteOpts)
+		if err != nil {
+			return sum, fmt.Errorf("pull registry image: %w", err)
+		}
+		if pulled {
+			sum.RegistryImages++
+		}
+	}
+
+	if !opts.BinariesOnly {
+		if remoteOpts == nil {
+			var err error
+			remoteOpts, err = remoteOptions(ctx, opts)
+			if err != nil {
+				return sum, err
+			}
 		}
 		for _, img := range opts.Manifest.InstallerImagesFor(opts.OS, opts.Arch) {
 			if img.IsPrebuilt() {
@@ -138,6 +160,74 @@ func Run(ctx context.Context, opts Options) (Summary, error) {
 		}
 	}
 	return sum, nil
+}
+
+func pullRegistryImage(ctx context.Context, opts Options, remoteOpts []remote.Option) (bool, error) {
+	source := opts.Manifest.Spec.Registry.Image
+	if source == "" {
+		return false, nil
+	}
+	archivePath := layout.RegistryImagePath(opts.CacheDir, opts.Manifest.Metadata.Name, opts.OS, opts.Arch)
+	sourcePath := layout.RegistryImageSourcePath(opts.CacheDir, opts.Manifest.Metadata.Name, opts.OS, opts.Arch)
+	if registryImageCached(archivePath, sourcePath, source) {
+		logf(opts, "skip   registry image (already present)")
+		return false, nil
+	}
+
+	src, err := parseRef(source, opts.Insecure)
+	if err != nil {
+		return false, fmt.Errorf("parse registry image %q: %w", source, err)
+	}
+	pinned, ok := src.(name.Digest)
+	if !ok {
+		return false, fmt.Errorf("registry image %q is not pinned by digest", source)
+	}
+	desc, err := remote.Get(src, remoteOpts...)
+	if err != nil {
+		return false, err
+	}
+	if desc.Digest.String() != pinned.DigestStr() {
+		return false, fmt.Errorf("registry image digest %s does not match pinned digest %s", desc.Digest, pinned.DigestStr())
+	}
+
+	logf(opts, "pull   registry image <- %s", source)
+	image, err := remote.Image(src, append(remoteOpts, remote.WithPlatform(v1.Platform{
+		OS:           opts.OS,
+		Architecture: opts.Arch,
+	}))...)
+	if err != nil {
+		return false, err
+	}
+	tag, err := name.NewTag(opts.Manifest.Spec.Registry.LocalImageRef(opts.Manifest.Metadata.Name))
+	if err != nil {
+		return false, fmt.Errorf("parse local registry image tag: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(archivePath), 0o755); err != nil {
+		return false, fmt.Errorf("create registry image cache directory: %w", err)
+	}
+	tmpPath := archivePath + ".tmp"
+	_ = os.Remove(tmpPath)
+	defer os.Remove(tmpPath)
+	if err := tarball.WriteToFile(tmpPath, tag, image); err != nil {
+		return false, fmt.Errorf("write registry image archive: %w", err)
+	}
+	if err := os.Rename(tmpPath, archivePath); err != nil {
+		return false, fmt.Errorf("install registry image archive: %w", err)
+	}
+	if err := atomicfile.Write(sourcePath, []byte(source+"\n"), 0o644); err != nil {
+		return false, fmt.Errorf("write registry image source marker: %w", err)
+	}
+	logf(opts, "ok     registry image (%s)", pinned.DigestStr())
+	return true, nil
+}
+
+func registryImageCached(archivePath, sourcePath, source string) bool {
+	info, err := os.Stat(archivePath)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return false
+	}
+	data, err := os.ReadFile(sourcePath)
+	return err == nil && strings.TrimSpace(string(data)) == source
 }
 
 func pushInstallerImage(img manifest.InstallerImage, opts Options, remoteOpts []remote.Option) error {

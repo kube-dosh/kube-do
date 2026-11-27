@@ -432,7 +432,7 @@ def user_data(scenario: dict[str, Any], role: str, node_name: str, ssh_public_ke
                         ),
                     }
                 )
-            packages = "ansible-core gcc make tar gzip openssl-devel pkgconf-pkg-config libnl3-devel jq curl"
+            packages = "ansible-core gcc make tar gzip openssl-devel pkgconf-pkg-config libnl3-devel jq curl podman"
             package_cmd = ""
             if scenario.get("acceleration") != "tcg":
                 package_cmd = f"dnf -y install {packages}"
@@ -462,7 +462,7 @@ def user_data(scenario: dict[str, Any], role: str, node_name: str, ssh_public_ke
                 )
             packages = (
                 "ansible-core build-essential tar gzip xz-utils libssl-dev pkg-config "
-                "libnl-3-dev libnl-genl-3-dev jq curl ca-certificates"
+                "libnl-3-dev libnl-genl-3-dev jq curl ca-certificates podman"
             )
             package_cmd = (
                 "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y "

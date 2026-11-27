@@ -37,3 +37,15 @@ func BinaryChecksumPath(cacheDir, build string, b manifest.Binary) string {
 func BinaryChecksumURL(baseURL, build string, b manifest.Binary) string {
 	return BinaryURL(baseURL, build, b) + ".sha256"
 }
+
+// RegistryImagePath returns the cached crproxy image archive for one Build and
+// platform. The archive is a Docker archive loadable by Podman.
+func RegistryImagePath(cacheDir, build, os, arch string) string {
+	return filepath.Join(ArtifactDir(cacheDir, build, os, arch), "registry-image.tar")
+}
+
+// RegistryImageSourcePath returns the sidecar that pins the cached image to the
+// immutable upstream reference from the Resource Manifest.
+func RegistryImageSourcePath(cacheDir, build, os, arch string) string {
+	return RegistryImagePath(cacheDir, build, os, arch) + ".source"
+}

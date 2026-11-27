@@ -36,7 +36,6 @@ type Versions struct {
 	CRITools   string
 	Helm       string
 	CiliumCLI  string
-	Registry   string
 	HAProxy    string
 	Keepalived string
 }
@@ -114,7 +113,6 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		{"cni-plugins", opts.Versions.CNIPlugins},
 		{"crictl", opts.Versions.CRITools},
 		{"helm", opts.Versions.Helm},
-		{"registry", opts.Versions.Registry},
 		{"haproxy", opts.Versions.HAProxy},
 		{"keepalived", opts.Versions.Keepalived},
 	} {
@@ -368,9 +366,6 @@ func componentVersionAndURL(b manifest.Binary, raw string) (version, url string,
 	case "cilium-cli":
 		version = "v" + plain
 		url = fmt.Sprintf("https://github.com/cilium/cilium-cli/releases/download/v%s/cilium-linux-%s.tar.gz", plain, b.Arch)
-	case "registry":
-		version = plain
-		url = fmt.Sprintf("https://github.com/distribution/distribution/releases/download/v%s/registry_%s_linux_%s.tar.gz", plain, plain, b.Arch)
 	case "haproxy":
 		parts := strings.Split(plain, ".")
 		branch := plain

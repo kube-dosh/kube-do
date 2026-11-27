@@ -67,6 +67,16 @@ func (m *Manifest) Validate() error {
 	} else if !namespaceRe.MatchString(m.Spec.Registry.Namespace) {
 		add("spec.registry.namespace must be a lowercase repository namespace, got %q", m.Spec.Registry.Namespace)
 	}
+	if image := strings.TrimSpace(m.Spec.Registry.Image); image != "" {
+		if err := validateImageRef(image, false); err != nil {
+			add("spec.registry.image: %v", err)
+		} else if at := strings.LastIndex(image, "@"); at <= 0 || !digestRe.MatchString(image[at+1:]) {
+			add("spec.registry.image must be pinned with an immutable sha256 digest, got %q", image)
+		}
+	}
+	if version := strings.TrimSpace(m.Spec.Registry.Version); version != "" && !binaryVerRe.MatchString(version) {
+		add("spec.registry.version must contain only letters, digits, '.', '_', '+', '~' or '-', got %q", version)
+	}
 	if len(m.Spec.Binaries) == 0 {
 		add("spec.binaries must not be empty")
 	}

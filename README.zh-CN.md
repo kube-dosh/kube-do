@@ -107,7 +107,7 @@ flowchart LR
 - 平台相关的 kubeadm、kubelet、kubectl、containerd、runc、CNI plugins、crictl、Helm 和 Cilium CLI 二进制。
 - Kubernetes、Cilium、CoreDNS 及相关容器镜像。
 - 固定 digest 的 HAProxy 与 keepalived 运行时镜像，或遗留的本地构建回退镜像。
-- 由自签名证书或运维方提供证书保护的私有 Registry。
+- 由 GHCR 上固定 digest 的 crproxy 容器镜像支撑、由自签名证书或运维方提供证书保护的私有 Registry。
 - 面向目标集群的 Ansible Inventory 与 group variables。
 
 所有下载的二进制都会与 Resource Manifest 中记录的 SHA-256 校验值比对。Build 固定了镜像 digest 时，镜像也会在搬运前后校验 digest。
@@ -134,7 +134,7 @@ Ansible Playbook 执行以下工作：
 | `rhel` | RHEL 系 9、Rocky Linux 9、Fedora 44 | Fedora 44 要求安装机和所有目标节点均为 Fedora 44。 |
 | `debian` | Debian 12/13、Ubuntu 22.04/24.04 | Debian 家族处理涵盖 SELinux、防火墙、Swap 和包管理器差异。 |
 
-支持的 CPU 架构为 `amd64`（`x86_64`）和 `arm64`（`aarch64`）。一个 Build 可以同时包含两种架构的资源。当前安装机必须与目标集群架构一致，因为 Registry 安装二进制和遗留本地 HA 构建回退都是原生程序。
+支持的 CPU 架构为 `amd64`（`x86_64`）和 `arm64`（`aarch64`）。一个 Build 可以同时包含两种架构的资源。当前安装机必须与目标集群架构一致，因为 crproxy 镜像按安装机架构缓存，且遗留本地 HA 构建回退是原生程序。
 
 ### 验证状态
 
@@ -155,6 +155,7 @@ Ansible Playbook 执行以下工作：
 
 - Linux，且 CPU 架构与目标集群一致。
 - root 或免密 sudo，用于部署 Registry、准备缓存、提供下载服务和执行 Ansible。
+- `PATH` 中提供 `podman`，用于加载并运行支撑私有 Registry 的固定 digest crproxy 镜像。
 - 准备 Build 时可以访问上游二进制和镜像来源。
 - 执行安装或生命周期 Playbook 时，`ansible-playbook` 位于 `PATH` 中。
 - 可以 SSH 访问所有控制平面和 Worker 节点，推荐使用密钥认证。
@@ -225,7 +226,7 @@ sudo kube-do download \
   --cache-dir /var/cache/kube-do
 ```
 
-该步骤下载目标平台二进制。如果 Build 使用带 `source` 和 `digest` 的预构建 HA 镜像，HAProxy 和 keepalived 不会在本地编译，未使用的回退二进制也会被跳过。
+该步骤下载目标平台二进制，并把 `spec.registry.image` 固定的 crproxy 容器镜像缓存为 Podman 可加载的归档。只有安装机需要访问 GHCR，目标节点不会直接从 GHCR 拉取镜像。如果 Build 使用带 `source` 和 `digest` 的预构建 HA 镜像，HAProxy 和 keepalived 不会在本地编译，未使用的回退二进制也会被跳过。
 
 ### 4. 部署或复用私有 Registry
 
@@ -235,7 +236,7 @@ sudo kube-do registry \
   --cache-dir /var/cache/kube-do
 ```
 
-如果配置的 Registry 已经可以通过 HTTPS 响应，kube-do 会复用它。否则会安装 CNCF Distribution，生成私有 CA 和服务端证书，并启动 systemd 服务。使用 `--dry-run --output-dir registry-bundle` 可以在不修改主机的情况下查看生成的 bundle。
+如果配置的 Registry 已经可以通过 HTTPS 响应，kube-do 会复用它。否则会通过 Podman 加载已缓存的 crproxy 镜像，生成私有 CA 和服务端证书，渲染 `/etc/kube-do/registry/crproxy.yaml`，并启动 `kube-do-registry.service`。容器使用 host 网络、只读根文件系统、移除全部 Capability，并把 `registry.dataDir` 挂载为持久数据目录。crproxy 管理控制台和管理 API 共用 `5000` 端口，管理员密码只在首次部署时生成到 `/etc/kube-do/registry/crproxy.env`，权限为 `0600`。使用 `--dry-run --output-dir registry-bundle` 可以在不修改主机的情况下查看生成的 bundle。
 
 ### 5. 搬运容器镜像
 
@@ -356,7 +357,7 @@ cni:
 | `installer.downloadPort` | `8080` | Download Server 端口。 |
 | `ssh.user` | `root` | Ansible SSH 用户。 |
 | `ssh.port` | `22` | Ansible SSH 端口。 |
-| `registry.dataDir` | `/var/lib/kube-do/registry` | Registry 数据目录，必须是绝对路径。 |
+| `registry.dataDir` | `/var/lib/kube-do/registry` | Registry 数据目录的宿主机绝对路径，会挂载到 crproxy 容器的 `/var/lib/crproxy`。 |
 | `registry.tls.mode` | `selfSigned` | `selfSigned` 或 `provided`。 |
 | `controlPlane.apiPort` | `16443` | HAProxy API 入口，禁止设置为 `6443`。 |
 | `controlPlane.vrrp.routerId` | `51` | VRRP Router ID，范围 1-255。 |
@@ -387,7 +388,7 @@ cni:
 
 复用自签证书时会检查 SAN、有效期、证书链和私钥一致性。Registry 地址变化或证书失效时会自动重新生成，不会静默复用旧证书。
 
-Registry 不提供认证或 RBAC。任何能访问 `5000` 端口的主体都可以推送或拉取镜像，因此只能部署在可信管理网络中。
+crproxy 以容器方式运行，TLS 文件与配置以只读方式挂载。Registry 的 `pull`、`push`、`delete` 和 `catalog` 操作有意保持匿名，以便现有 containerd 客户端无需凭据即可工作。管理控制台和管理 API 由生成的管理员密码保护，并与 Registry 共用 `5000` 端口；因此只能部署在可信管理网络中。
 
 ## 运维指南
 
@@ -600,7 +601,7 @@ kube-do 面向受控、隔离环境。使用前请确认以下运维特征：
 
 - Download Server 使用无认证的明文 HTTP。
 - daemon API 默认只监听回环地址；开放到管理网络时应启用 Bearer Token。
-- 私有 Registry 使用 TLS，但不提供认证或授权。
+- 私有 Registry 使用 TLS。Registry 操作保持匿名以兼容 containerd；crproxy 管理控制台和管理 API 由 `/etc/kube-do/registry/crproxy.env` 中生成的管理员密码保护。
 - HAProxy 与 keepalived 使用 `hostNetwork`；keepalived 还使用 `hostPID` 和额外网络 Capability。
 - RHEL 系目标节点会按设计禁用 SELinux。
 - 目标节点会关闭 Swap、zram、firewalld 与 ufw。
@@ -608,7 +609,7 @@ kube-do 面向受控、隔离环境。使用前请确认以下运维特征：
 
 建议控制措施：
 
-- 使用专用管理网络，限制对 `8080` 和 `5000` 端口的访问。
+- 使用专用管理网络，限制对 `8080` 和 `5000` 端口的访问，包括 crproxy 管理控制台。
 - 不要将安装机或 daemon 直接暴露到不可信网络。
 - 将 `cluster.yaml`、SSH 私钥、Registry 凭据和 etcd 快照保存在受保护存储中。
 - 使用 Bearer Token、TLS 终止和网络策略限制 daemon 访问。
@@ -650,6 +651,11 @@ kube-do 面向受控、隔离环境。使用前请确认以下运维特征：
 - 检查 `registry.tls.mode` 和配置的 CA。
 - 确认目标节点可以访问 TCP `5000`。
 - 如果复用已有 Registry，确认证书 SAN 包含配置的主机名或 IP。
+- 使用 `systemctl status kube-do-registry` 和 `journalctl -u kube-do-registry` 检查服务状态。
+
+### Registry 镜像缺失
+
+当缓存的 crproxy 归档不存在时，`kube-do check` 会报告 `registry-image` 警告。使用相同的 `--cache-dir` 执行 `kube-do download --binaries-only`，并确认 Build 中的 `spec.registry.image` 固定为不可变的 `sha256` digest。
 
 ### 安装无法获取二进制
 
@@ -740,11 +746,12 @@ kube-do/
 - [ADR-0001：资源层与集群层分离](docs/adr/0001-kube-do-resource-layer-ansible-cluster-layer.md)
 - [ADR-0002：目标节点禁用 SELinux](docs/adr/0002-selinux-disabled-on-target-nodes.md)
 - [ADR-0003：首个 Build 的版本基线](docs/adr/0003-first-build-baseline-k8s-1.36-cilium-1.20.md)
-- [ADR-0004：使用 CNCF Distribution 而非 Harbor](docs/adr/0004-registry-is-distribution-not-harbor.md)
+- [ADR-0004：使用 CNCF Distribution 而非 Harbor（已由 ADR-0009 取代）](docs/adr/0004-registry-is-distribution-not-harbor.md)
 - [ADR-0005：安装机 ABI 兼容性](docs/adr/0005-installer-host-build-abi.md)
 - [ADR-0006：多平台 Manifest](docs/adr/0006-multi-platform-manifest-and-debian-arm64.md)
 - [ADR-0007：容器化 HAProxy 与 keepalived](docs/adr/0007-keepalived-runs-as-containerd-container.md)
 - [ADR-0008：预构建 HA 运行时镜像](docs/adr/0008-prebuilt-ha-runtime-images.md)
+- [ADR-0009：使用 crproxy 作为默认私有 Registry](docs/adr/0009-crproxy-as-default-registry.md)
 
 ## 贡献
 

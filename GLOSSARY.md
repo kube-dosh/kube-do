@@ -33,7 +33,7 @@ _Avoid_: 工作机、工具节点、跳板机、bastion
 _Avoid_: 文件服务器、资源服务器
 
 **Registry（镜像仓）**:
-存放 Resource Manifest 中全部容器镜像的私有镜像仓库。
+存放 Resource Manifest 中全部容器镜像的私有镜像仓库，默认由固定 digest 的 crproxy 容器镜像提供，通过 Podman 与 systemd 运行在 Installer Host 上。
 _Avoid_: 仓库、harbor（指代该概念时）
 
 **Control Plane（控制平面）**:

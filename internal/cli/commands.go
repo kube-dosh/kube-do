@@ -203,7 +203,7 @@ func newDownloadCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "platform=%s downloaded=%d skipped=%d built_images=%d mirrored=%d\n", sum.Platform, sum.Downloaded, sum.Skipped, sum.Built, sum.Mirrored)
+			fmt.Fprintf(cmd.OutOrStdout(), "platform=%s downloaded=%d skipped=%d registry_images=%d built_images=%d mirrored=%d\n", sum.Platform, sum.Downloaded, sum.Skipped, sum.RegistryImages, sum.Built, sum.Mirrored)
 			return nil
 		},
 	}
@@ -330,7 +330,7 @@ func newRegistryCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "registry",
-		Short: "Ensure a private Registry is available (deploy or reuse)",
+		Short: "Ensure the crproxy private Registry is available (deploy or reuse)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := cluster.LoadFile(configPath)
@@ -348,9 +348,8 @@ func newRegistryCmd() *cobra.Command {
 			if m.Metadata.Name != selectedBuild {
 				return fmt.Errorf("manifest is for build %q, not %q", m.Metadata.Name, selectedBuild)
 			}
-			registryBinary, ok := m.BinaryFor("registry", cfg.Platform.ManifestOS(), cfg.Platform.Arch)
-			if !ok {
-				return fmt.Errorf("build %q has no installer binary named %q for %s/%s", m.Metadata.Name, "registry", cfg.Platform.ManifestOS(), cfg.Platform.Arch)
+			if m.Spec.Registry.Image == "" {
+				return fmt.Errorf("build %q does not pin spec.registry.image", m.Metadata.Name)
 			}
 			if runtime.GOOS != cfg.Platform.ManifestOS() || runtime.GOARCH != cfg.Platform.Arch {
 				return fmt.Errorf("Registry must run on an Installer Host matching the target platform %s/%s; this host is %s/%s", cfg.Platform.ManifestOS(), cfg.Platform.Arch, runtime.GOOS, runtime.GOARCH)
@@ -364,15 +363,16 @@ func newRegistryCmd() *cobra.Command {
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 			res, err := registry.Ensure(ctx, registry.Options{
-				Address:       cfg.Registry.Address,
-				DataDir:       cfg.Registry.DataDir,
-				TLSMode:       cfg.Registry.TLS.Mode,
-				CAFile:        cfg.Registry.TLS.CAFile,
-				CertFile:      cfg.Registry.TLS.CertFile,
-				KeyFile:       cfg.Registry.TLS.KeyFile,
-				SourceArchive: layout.BinaryPath(cacheDir, m.Metadata.Name, registryBinary),
-				DryRun:        dryRun,
-				OutputDir:     outputDir,
+				Address:     cfg.Registry.Address,
+				DataDir:     cfg.Registry.DataDir,
+				TLSMode:     cfg.Registry.TLS.Mode,
+				CAFile:      cfg.Registry.TLS.CAFile,
+				CertFile:    cfg.Registry.TLS.CertFile,
+				KeyFile:     cfg.Registry.TLS.KeyFile,
+				SourceImage: layout.RegistryImagePath(cacheDir, m.Metadata.Name, cfg.Platform.ManifestOS(), cfg.Platform.Arch),
+				LocalImage:  m.Spec.Registry.LocalImageRef(m.Metadata.Name),
+				DryRun:      dryRun,
+				OutputDir:   outputDir,
 				Logf: func(format string, args ...any) {
 					fmt.Fprintf(cmd.OutOrStdout(), format+"\n", args...)
 				},
@@ -395,7 +395,7 @@ func newRegistryCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&configPath, "config", "cluster.yaml", "path to cluster.yaml")
 	cmd.Flags().StringVar(&manifestPath, "manifest", "", "path to a Resource Manifest (overrides the embedded one)")
-	cmd.Flags().StringVar(&build, "build", "", "Build whose registry binary to use (default: cluster.yaml build)")
+	cmd.Flags().StringVar(&build, "build", "", "Build whose crproxy image to use (default: cluster.yaml build)")
 	cmd.Flags().StringVar(&cacheDir, "cache-dir", "", "Artifact cache directory (default: user cache dir)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "render the bundle to --output-dir without touching the system")
 	cmd.Flags().StringVar(&outputDir, "output-dir", "registry-bundle", "output directory for --dry-run")

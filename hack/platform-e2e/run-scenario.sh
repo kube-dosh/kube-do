@@ -140,7 +140,7 @@ bootstrap_fedora_tcg_installer() {
     dnf -y install createrepo_c
   fi
 
-  local packages="ansible-core gcc make tar gzip openssl-devel pkgconf-pkg-config libnl3-devel jq curl"
+  local packages="ansible-core gcc make tar gzip openssl-devel pkgconf-pkg-config libnl3-devel jq curl podman"
   local installroot rpm_dir
   installroot=$(mktemp -d /tmp/kube-do-e2e-dnfroot.XXXXXX)
   rpm_dir=$(mktemp -d /tmp/kube-do-e2e-rpms.XXXXXX)

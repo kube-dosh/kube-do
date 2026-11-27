@@ -40,7 +40,6 @@ func newManifestBumpCmd() *cobra.Command {
 		criTools   string
 		helm       string
 		ciliumCLI  string
-		registry   string
 		haproxy    string
 		keepalived string
 	)
@@ -66,7 +65,6 @@ func newManifestBumpCmd() *cobra.Command {
 					CRITools:   criTools,
 					Helm:       helm,
 					CiliumCLI:  ciliumCLI,
-					Registry:   registry,
 					HAProxy:    haproxy,
 					Keepalived: keepalived,
 				},
@@ -120,7 +118,6 @@ func newManifestBumpCmd() *cobra.Command {
 	run.Flags().StringVar(&criTools, "cri-tools", "", "cri-tools/crictl version")
 	run.Flags().StringVar(&helm, "helm", "", "Helm version")
 	run.Flags().StringVar(&ciliumCLI, "cilium-cli", "", "cilium-cli version")
-	run.Flags().StringVar(&registry, "registry", "", "CNCF Distribution Registry version")
 	run.Flags().StringVar(&haproxy, "haproxy", "", "HAProxy source version")
 	run.Flags().StringVar(&keepalived, "keepalived", "", "keepalived source version")
 	return run

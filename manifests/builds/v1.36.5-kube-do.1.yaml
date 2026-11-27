@@ -11,22 +11,10 @@ spec:
       arch: arm64
   registry:
     namespace: kube-do
+    image: ghcr.io/kube-dosh/crproxy@sha256:7bf516a43cc9f5b553f0be3f54978ac3a2f34df9081e8f944279ecc039143b5b
+    version: nightly-20261127-c2eeb584d32b
   installer:
     binaries:
-      - name: registry
-        version: 3.1.2
-        os: linux
-        arch: amd64
-        url: https://github.com/distribution/distribution/releases/download/v3.1.2/registry_3.1.2_linux_amd64.tar.gz
-        sha256: 40df2224d410f72ae425c3371873b078bbdbda3b8b612be9571f0e6751f3acc8
-        archive: tar.gz
-      - name: registry
-        version: 3.1.2
-        os: linux
-        arch: arm64
-        url: https://github.com/distribution/distribution/releases/download/v3.1.2/registry_3.1.2_linux_arm64.tar.gz
-        sha256: 09d26f88d2c0f161bd1b8bfc6c123571cc3d291dcca8af5477b3cacc4ec95e73
-        archive: tar.gz
       - name: keepalived
         version: 2.4.3
         os: linux

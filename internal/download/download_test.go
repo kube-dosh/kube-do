@@ -131,6 +131,76 @@ func TestDownloadBinaryChecksumMismatch(t *testing.T) {
 	}
 }
 
+func TestPullRegistryImageCachesPinnedDigest(t *testing.T) {
+	if runtime.GOARCH != "amd64" {
+		t.Skip("fixture targets linux/amd64")
+	}
+	srcSrv := httptest.NewServer(registry.New())
+	defer srcSrv.Close()
+	srcHost := strings.TrimPrefix(srcSrv.URL, "http://")
+
+	srcRef, err := name.ParseReference(srcHost+"/kube-do/crproxy:nightly", name.Insecure)
+	if err != nil {
+		t.Fatal(err)
+	}
+	image, err := random.Image(1024, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.Write(srcRef, image); err != nil {
+		t.Fatalf("seed source registry: %v", err)
+	}
+	desc, err := remote.Get(srcRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := testManifest(nil, nil)
+	m.Spec.Registry.Image = srcHost + "/kube-do/crproxy@" + desc.Digest.String()
+	cache := t.TempDir()
+	opts := Options{
+		CacheDir: cache,
+		Manifest: m,
+		OS:       "linux",
+		Arch:     "amd64",
+		Insecure: true,
+	}
+	remoteOpts, err := remoteOptions(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pulled, err := pullRegistryImage(context.Background(), opts, remoteOpts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pulled {
+		t.Fatal("expected the registry image to be pulled")
+	}
+	archivePath := layout.RegistryImagePath(cache, m.Metadata.Name, "linux", "amd64")
+	info, err := os.Stat(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() == 0 {
+		t.Fatal("registry image archive is empty")
+	}
+	source, err := os.ReadFile(layout.RegistryImageSourcePath(cache, m.Metadata.Name, "linux", "amd64"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(source)) != m.Spec.Registry.Image {
+		t.Fatalf("source marker = %q", source)
+	}
+
+	pulled, err = pullRegistryImage(context.Background(), opts, remoteOpts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pulled {
+		t.Fatal("cached registry image should be skipped")
+	}
+}
+
 func TestRunDownloadsOnlyTargetPlatform(t *testing.T) {
 	if runtime.GOARCH != "amd64" {
 		t.Skip("fixture targets linux/amd64")

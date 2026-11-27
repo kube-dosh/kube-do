@@ -143,6 +143,36 @@ func TestRunFailsWhenProvidedTLSFilesAreMissing(t *testing.T) {
 	}
 }
 
+func TestRunChecksCachedRegistryImage(t *testing.T) {
+	cfg, m := testInputs(t)
+	m.Spec.Registry.Image = "ghcr.io/kube-dosh/crproxy@sha256:" + strings.Repeat("a", 64)
+	if runtime.GOARCH != "amd64" {
+		t.Skip("fixture targets linux/amd64")
+	}
+	cache := t.TempDir()
+	results := Run(Options{Config: cfg, Manifest: m, CacheDir: cache})
+	image := find(results, "registry-image")
+	if image == nil || image.Status != StatusWarn {
+		t.Fatalf("missing registry image result = %#v", image)
+	}
+
+	path := layout.RegistryImagePath(cache, m.Metadata.Name, "linux", "amd64")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("image"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(layout.RegistryImageSourcePath(cache, m.Metadata.Name, "linux", "amd64"), []byte(m.Spec.Registry.Image+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	results = Run(Options{Config: cfg, Manifest: m, CacheDir: cache})
+	image = find(results, "registry-image")
+	if image == nil || image.Status != StatusOK {
+		t.Fatalf("cached registry image result = %#v", image)
+	}
+}
+
 func TestRunValidatesBuiltArtifactMetadata(t *testing.T) {
 	cfg, m := testInputs(t)
 	b := manifest.Binary{

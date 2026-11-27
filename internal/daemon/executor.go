@@ -299,22 +299,22 @@ func (e *HostExecutor) prepareArtifacts(ctx context.Context, cfg *cluster.Config
 	if err != nil {
 		return fmt.Errorf("download binaries: %w", err)
 	}
-	logf(log, "downloaded=%d skipped=%d", sum.Downloaded, sum.Skipped)
+	logf(log, "downloaded=%d skipped=%d registry_images=%d", sum.Downloaded, sum.Skipped, sum.RegistryImages)
 
 	logf(log, "==> ensuring private registry")
-	registryBinary, ok := m.BinaryFor("registry", cfg.Platform.ManifestOS(), cfg.Platform.Arch)
-	if !ok {
-		return fmt.Errorf("build %q has no registry installer binary for %s/%s", m.Metadata.Name, cfg.Platform.ManifestOS(), cfg.Platform.Arch)
+	if m.Spec.Registry.Image == "" {
+		return fmt.Errorf("build %q does not pin spec.registry.image", m.Metadata.Name)
 	}
 	if _, err := registry.Ensure(ctx, registry.Options{
-		Address:       cfg.Registry.Address,
-		DataDir:       cfg.Registry.DataDir,
-		TLSMode:       cfg.Registry.TLS.Mode,
-		CAFile:        cfg.Registry.TLS.CAFile,
-		CertFile:      cfg.Registry.TLS.CertFile,
-		KeyFile:       cfg.Registry.TLS.KeyFile,
-		SourceArchive: layout.BinaryPath(e.CacheDir, m.Metadata.Name, registryBinary),
-		Logf:          logFunc(log),
+		Address:     cfg.Registry.Address,
+		DataDir:     cfg.Registry.DataDir,
+		TLSMode:     cfg.Registry.TLS.Mode,
+		CAFile:      cfg.Registry.TLS.CAFile,
+		CertFile:    cfg.Registry.TLS.CertFile,
+		KeyFile:     cfg.Registry.TLS.KeyFile,
+		SourceImage: layout.RegistryImagePath(e.CacheDir, m.Metadata.Name, cfg.Platform.ManifestOS(), cfg.Platform.Arch),
+		LocalImage:  m.Spec.Registry.LocalImageRef(m.Metadata.Name),
+		Logf:        logFunc(log),
 	}); err != nil {
 		return fmt.Errorf("ensure registry: %w", err)
 	}
